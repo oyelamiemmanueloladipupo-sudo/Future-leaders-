@@ -1,0 +1,12 @@
+{
+  "appId": "com.emmanueltech.futureleaderscbt",
+  "appName": "Future Leaders CBT",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0B4DBB",
+    "allowMixedContent": false
+  }
+}

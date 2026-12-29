@@ -1,0 +1,6 @@
+{
+  "name": "Future Leaders CBT App",
+  "description": "JAMB/UTME computer-based test practice app with 180-question 2-hour mock exams (2010-2026), instant scoring and corrections, detailed analytics, voice assistant, AI flashcard generator, dark mode, user profiles, and OPay package access.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

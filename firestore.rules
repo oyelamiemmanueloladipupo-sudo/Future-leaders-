@@ -1,0 +1,271 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (
+        request.auth.token.email == 'jacknicolas293@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'photoURL',
+          'targetScore', 'preferredSubjects', 'subscriptionStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL',
+          'targetScore', 'preferredSubjects', 'subscriptionStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.targetScore is int && data.targetScore >= 100 && data.targetScore <= 400 &&
+        data.preferredSubjects is list && data.preferredSubjects.size() == 3 &&
+        data.preferredSubjects[0] is string && data.preferredSubjects[0].size() <= 60 &&
+        data.subscriptionStatus in ['unpaid', 'pending', 'active', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data, paymentId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userEmail', 'userName',
+          'senderName', 'reference', 'amount', 'paymentMethod',
+          'note', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName',
+          'senderName', 'reference', 'amount', 'paymentMethod',
+          'note', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == paymentId && isValidId(data.id) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 200 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+        data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 100 &&
+        data.amount is int && data.amount == 3000 &&
+        data.paymentMethod == 'OPay' &&
+        data.note is string && data.note.size() <= 300 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.adminNote is string && data.adminNote.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExamResult(data, userId, resultId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'selectedYear', 'subjects',
+          'totalQuestions', 'answeredCount', 'correctCount', 'wrongCount',
+          'skippedCount', 'jambScore', 'accuracy', 'durationSeconds',
+          'timeUsedSeconds', 'subjectBreakdown', 'topicBreakdown',
+          'yearBreakdown', 'reviews', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'selectedYear', 'subjects',
+          'totalQuestions', 'answeredCount', 'correctCount', 'wrongCount',
+          'skippedCount', 'jambScore', 'accuracy', 'durationSeconds',
+          'timeUsedSeconds', 'subjectBreakdown', 'topicBreakdown',
+          'yearBreakdown', 'reviews', 'createdAt'
+        ]) &&
+        data.id is string && data.id == resultId && isValidId(data.id) &&
+        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+        data.selectedYear is string && data.selectedYear.size() >= 1 && data.selectedYear.size() <= 20 &&
+        data.subjects is list && data.subjects.size() >= 1 && data.subjects.size() <= 4 &&
+        data.subjects[0] is string &&
+        data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 180 &&
+        data.answeredCount is int && data.answeredCount >= 0 && data.answeredCount <= data.totalQuestions &&
+        data.correctCount is int && data.correctCount >= 0 && data.correctCount <= data.totalQuestions &&
+        data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= data.totalQuestions &&
+        data.skippedCount is int && data.skippedCount >= 0 && data.skippedCount <= data.totalQuestions &&
+        data.jambScore is int && data.jambScore >= 0 && data.jambScore <= 400 &&
+        data.accuracy is int && data.accuracy >= 0 && data.accuracy <= 100 &&
+        data.durationSeconds is int && data.durationSeconds >= 60 && data.durationSeconds <= 14400 &&
+        data.timeUsedSeconds is int && data.timeUsedSeconds >= 0 && data.timeUsedSeconds <= 14400 &&
+        data.subjectBreakdown is list && data.subjectBreakdown.size() >= 1 && data.subjectBreakdown.size() <= 4 &&
+        data.topicBreakdown is list && data.topicBreakdown.size() <= 60 &&
+        data.yearBreakdown is list && data.yearBreakdown.size() <= 20 &&
+        data.reviews is list && data.reviews.size() <= 180 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFlashcard(data, userId, cardId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'subject', 'topic', 'front', 'back',
+          'sourceYear', 'mastered', 'reviewCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'subject', 'topic', 'front', 'back',
+          'sourceYear', 'mastered', 'reviewCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == cardId && isValidId(data.id) &&
+        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        data.topic is string && data.topic.size() <= 100 &&
+        data.front is string && data.front.size() >= 1 && data.front.size() <= 500 &&
+        data.back is string && data.back.size() >= 1 && data.back.size() <= 1000 &&
+        data.sourceYear is string && data.sourceYear.size() <= 20 &&
+        data.mastered is bool &&
+        data.reviewCount is int && data.reviewCount >= 0 && data.reviewCount <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isEmailVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().subscriptionStatus == 'unpaid' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['subscriptionStatus', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().subscriptionStatus == existing().subscriptionStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'targetScore', 'preferredSubjects', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            existing().subscriptionStatus in ['unpaid', 'rejected'] &&
+            incoming().subscriptionStatus == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['subscriptionStatus', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      match /examResults/{resultId} {
+        allow get: if isValidId(userId) && isValidId(resultId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+
+        allow create: if isEmailVerified() &&
+          isValidId(userId) &&
+          isValidId(resultId) &&
+          isOwner(userId) &&
+          isValidExamResult(incoming(), userId, resultId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+        allow delete: if isEmailVerified() && isValidId(userId) && isValidId(resultId) && isOwner(userId);
+      }
+
+      match /flashcards/{cardId} {
+        allow get: if isValidId(userId) && isValidId(cardId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == userId;
+
+        allow create: if isEmailVerified() &&
+          isValidId(userId) &&
+          isValidId(cardId) &&
+          isOwner(userId) &&
+          isValidFlashcard(incoming(), userId, cardId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isEmailVerified() &&
+          isValidId(userId) &&
+          isValidId(cardId) &&
+          isOwner(userId) &&
+          isValidFlashcard(incoming(), userId, cardId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'topic', 'front', 'back', 'sourceYear', 'mastered', 'reviewCount', 'updatedAt']);
+
+        allow delete: if isEmailVerified() && isValidId(userId) && isValidId(cardId) && isOwner(userId);
+      }
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isEmailVerified() &&
+        isValidId(paymentId) &&
+        isValidPayment(incoming(), paymentId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().userEmail == request.auth.token.email &&
+        incoming().status == 'pending' &&
+        incoming().adminNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isAdmin() &&
+        isValidId(paymentId) &&
+        isValidPayment(incoming(), paymentId) &&
+        existing().status != 'approved' &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().amount == existing().amount &&
+        incoming().reference == existing().reference &&
+        incoming().senderName == existing().senderName &&
+        incoming().paymentMethod == existing().paymentMethod &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+
+      allow delete: if false;
+    }
+  }
+}
