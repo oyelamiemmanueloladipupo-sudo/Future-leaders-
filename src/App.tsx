@@ -217,6 +217,10 @@ function CBTAppContent() {
         }
       },
       (error) => {
+        const code = (error as { code?: string })?.code;
+        if (code === 'unavailable') {
+          return;
+        }
         handleFirestoreError(error, OperationType.GET, `users/${uid}`);
       }
     );
