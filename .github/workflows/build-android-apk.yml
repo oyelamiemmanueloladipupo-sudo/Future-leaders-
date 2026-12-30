@@ -1,3 +1,4 @@
+```yaml
 name: Build Release-Signed Android APK
 
 on:
@@ -9,7 +10,7 @@ on:
         default: '1.0.0'
         type: string
       version_code:
-        description: 'Numeric Android versionCode (increment for updates)'
+        description: 'Numeric Android versionCode'
         required: false
         default: '1'
         type: string
@@ -36,7 +37,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -47,19 +47,20 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install ImageMagick for Android launcher icons
+      - name: Install ImageMagick
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq imagemagick
 
       - name: Install web dependencies
-        run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+        run: |
+          npm install --legacy-peer-deps
 
       - name: Build production web bundle
         run: npm run build
 
       - name: Install Capacitor Android tooling
-        run: npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+        run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
 
       - name: Generate and sync Android project
         run: |
@@ -67,30 +68,25 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Apply Future Leaders blue launcher icons & adaptive background
+      - name: Apply Future Leaders launcher icons
         run: |
           ICON_SRC="public/pwa-512x512.png"
           MASK_SRC="public/pwa-maskable-512x512.png"
           RES_DIR="android/app/src/main/res"
 
-          if [ ! -f "$ICON_SRC" ]; then
-            echo "Missing $ICON_SRC"
-            exit 1
-          fi
+          test -f "$ICON_SRC"
+          test -f "$MASK_SRC"
 
-          # Generate standard, round, and adaptive foreground icons
           for entry in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
             IFS=':' read -r density size fg <<< "$entry"
             OUT="$RES_DIR/mipmap-$density"
             mkdir -p "$OUT"
+
             convert "$ICON_SRC" -resize "${size}x${size}" "$OUT/ic_launcher.png"
             convert "$MASK_SRC" -resize "${fg}x${fg}" "$OUT/ic_launcher_foreground.png"
-            convert "$ICON_SRC" -resize "${size}x${size}" \
-              \( +clone -alpha extract -draw "fill black polygon 0,0 0,${size} ${size},${size} ${size},0 fill white circle $((size/2)),$((size/2)) $((size/2)),0" \) \
-              -alpha off -compose CopyOpacity -composite "$OUT/ic_launcher_round.png"
+            convert "$ICON_SRC" -resize "${size}x${size}" "$OUT/ic_launcher_round.png"
           done
 
-          # Match adaptive icon background to Future Leaders royal blue
           mkdir -p "$RES_DIR/values"
           cat > "$RES_DIR/values/ic_launcher_background.xml" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
@@ -99,7 +95,7 @@ jobs:
           </resources>
           EOF
 
-      - name: Set Android versionName, versionCode, and enforce HTTPS
+      - name: Set Android version and HTTPS permission
         env:
           INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
           INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
@@ -107,7 +103,6 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          # Derive safe version name & code
           if [ -n "$INPUT_VERSION_NAME" ]; then
             VERSION_NAME="$INPUT_VERSION_NAME"
           elif [ "$REF_TYPE" = "tag" ]; then
@@ -136,10 +131,12 @@ jobs:
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
           GRADLE_FILE="android/app/build.gradle"
+
           sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" "$GRADLE_FILE"
           sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" "$GRADLE_FILE"
 
           MANIFEST="android/app/src/main/AndroidManifest.xml"
+
           if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
             sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
           fi
@@ -158,6 +155,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)"
           ZIPALIGN="$BUILD_TOOLS/zipalign"
           APKSIGNER="$BUILD_TOOLS/apksigner"
@@ -173,23 +171,35 @@ jobs:
           fi
 
           mkdir -p release-output
+
           ALIGNED_APK="release-output/app-release-aligned.apk"
           SIGNED_APK="release-output/future-leaders-cbt-release-signed.apk"
           KEYSTORE_PATH="/tmp/fl-release-key.jks"
+
           trap 'rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"' EXIT
 
-          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] && [ -n "${ANDROID_KEY_ALIAS}" ] && [ -n "${ANDROID_KEY_PASSWORD}" ]; then
-            echo "Signing with configured permanent GitHub release keystore..."
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && \
+             [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && \
+             [ -n "${ANDROID_KEY_ALIAS:-}" ] && \
+             [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+
+            echo "Signing with permanent release keystore..."
+
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
+
             export SIGN_KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
             export SIGN_KEY_PASS="$ANDROID_KEY_PASSWORD"
             export SIGN_ALIAS="$ANDROID_KEY_ALIAS"
+
             echo "SIGNING_MODE=permanent" >> "$GITHUB_ENV"
+
           else
-            echo "::warning::Signing secrets not yet configured — generating a temporary release keystore so you can test the signed APK now. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in GitHub Secrets for permanent updateable releases."
+            echo "Generating temporary signing keystore..."
+
             export SIGN_KS_PASS="$(openssl rand -hex 24)"
             export SIGN_KEY_PASS="$SIGN_KS_PASS"
             export SIGN_ALIAS="futureleaders"
+
             keytool -genkeypair -v \
               -keystore "$KEYSTORE_PATH" \
               -storepass:env SIGN_KS_PASS \
@@ -199,10 +209,12 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Future Leaders CBT, OU=Emmanuel Tech, O=Emmanuel Tech, L=Lagos, S=Lagos, C=NG"
+
             echo "SIGNING_MODE=temporary" >> "$GITHUB_ENV"
           fi
 
           "$ZIPALIGN" -v -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+
           "$APKSIGNER" sign \
             --ks "$KEYSTORE_PATH" \
             --ks-key-alias "$SIGN_ALIAS" \
@@ -215,23 +227,26 @@ jobs:
             "$ALIGNED_APK"
 
           "$APKSIGNER" verify --verbose "$SIGNED_APK"
+
           ls -lh "$SIGNED_APK"
 
       - name: Upload release-signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: future-leaders-cbt-v${{ env.VERSION_NAME }}-release-signed-apk
+          name: future-leaders-cbt-release-signed-apk
           path: release-output/future-leaders-cbt-release-signed.apk
           retention-days: 90
           if-no-files-found: error
 
-      - name: Publish GitHub Release on version tag
+      - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: Future Leaders CBT ${{ github.ref_name }}
           body: |
-            Release-signed Android APK for **Future Leaders CBT App** (`com.emmanueltech.futureleaderscbt`).
-            - Version: `${{ env.VERSION_NAME }}` (code `${{ env.VERSION_CODE }}`)
-            - Signing mode: `${{ env.SIGNING_MODE }}`
+            Release-signed Android APK for Future Leaders CBT App.
+            Version: ${{ env.VERSION_NAME }}
+            Version code: ${{ env.VERSION_CODE }}
+            Signing mode: ${{ env.SIGNING_MODE }}
           files: release-output/future-leaders-cbt-release-signed.apk
+```
