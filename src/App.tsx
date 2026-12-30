@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
@@ -18,6 +18,7 @@ import {
   EXAM_DURATION_SECONDS,
   ExamResultRecord,
   FlashcardItem,
+  FREE_TRIAL_EXAM_LIMIT,
   MANDATORY_SUBJECT,
   PaymentSubmission,
   ReviewItem,
@@ -26,6 +27,7 @@ import {
 } from './types/cbt';
 import {
   auth,
+  cacheUserProfile,
   createFlashcardsBatch,
   db,
   decidePayment,
@@ -34,10 +36,13 @@ import {
   fetchAllPaymentsForAdmin,
   fetchExamResults,
   fetchFlashcards,
+  fetchPaymentReceipt,
   fetchUserPayments,
   handleFirestoreError,
   isAdminUser,
+  isTransientNetworkError,
   OperationType,
+  reconnectFirestoreNetwork,
   removeFlashcard,
   saveExamResult,
   signInWithGoogle,
@@ -56,25 +61,37 @@ import { AuthGate } from './components/AuthGate';
 import { PaymentGate } from './components/PaymentGate';
 import { Dashboard } from './components/Dashboard';
 import { CBTExamRoom } from './components/CBTExamRoom';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-const ResultsAndAnalytics = lazy(() =>
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      return await importer();
+    } catch {
+      await new Promise((r) => setTimeout(r, 350));
+      return await importer();
+    }
+  });
+}
+
+const ResultsAndAnalytics = lazyWithRetry(() =>
   import('./components/ResultsAndAnalytics').then((m) => ({ default: m.ResultsAndAnalytics }))
 );
-const AnalyticsHub = lazy(() =>
+const AnalyticsHub = lazyWithRetry(() =>
   import('./components/AnalyticsHub').then((m) => ({ default: m.AnalyticsHub }))
 );
-const FlashcardsView = lazy(() =>
+const FlashcardsView = lazyWithRetry(() =>
   import('./components/FlashcardsView').then((m) => ({ default: m.FlashcardsView }))
 );
-const ProfileView = lazy(() =>
+const ProfileView = lazyWithRetry(() =>
   import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
 );
-const AdminPaymentsView = lazy(() =>
+const AdminPaymentsView = lazyWithRetry(() =>
   import('./components/AdminPaymentsView').then((m) => ({ default: m.AdminPaymentsView }))
 );
-const LiteratureHub = lazy(() =>
+const LiteratureHub = lazyWithRetry(() =>
   import('./components/LiteratureHub').then((m) => ({ default: m.LiteratureHub }))
 );
 
@@ -114,11 +131,48 @@ function CBTAppContent() {
   const [startingExam, setStartingExam] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
+  const [showPaymentScreen, setShowPaymentScreen] = useState(false);
+  const [trialUsedOffset, setTrialUsedOffset] = useState(0);
+  const authGenRef = useRef(0);
 
   const voice = useVoiceAssistant();
   const isAdmin = isAdminUser(firebaseUser);
   const hasFullAccess = Boolean(
     isAdmin || profile?.subscriptionStatus === 'active'
+  );
+  const trialExamsUsed = Math.max(results.length, trialUsedOffset);
+  const trialExamsRemaining = Math.max(0, FREE_TRIAL_EXAM_LIMIT - trialExamsUsed);
+  const isTrialUser = !hasFullAccess;
+
+  // Hydrate persisted trial exam count for the current signed-in user
+  const activeUid = firebaseUser?.uid;
+  useEffect(() => {
+    if (!activeUid) {
+      setTrialUsedOffset(0);
+      setShowPaymentScreen(false);
+      return;
+    }
+    try {
+      const saved = Number(localStorage.getItem(`fl_cbt_trial_used_${activeUid}`) || '0');
+      setTrialUsedOffset(Number.isFinite(saved) ? saved : 0);
+    } catch {
+      setTrialUsedOffset(0);
+    }
+  }, [activeUid]);
+
+  const recordTrialExamCompleted = useCallback(
+    (uidToRecord: string, nextCount: number) => {
+      setTrialUsedOffset((prev) => {
+        const merged = Math.max(prev, nextCount);
+        try {
+          localStorage.setItem(`fl_cbt_trial_used_${uidToRecord}`, String(merged));
+        } catch {
+          // Ignore storage error
+        }
+        return merged;
+      });
+    },
+    []
   );
 
   // Sync Tailwind dark mode class
@@ -131,16 +185,25 @@ function CBTAppContent() {
     }
   }, [darkMode]);
 
-  // Test Firestore connection once on boot
+  // Test Firestore connection once on boot and reconnect automatically when back online
   useEffect(() => {
     testConnection();
+    const handleOnline = () => {
+      reconnectFirestoreNetwork();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
   }, []);
 
-  // Auth listener
+  // Auth listener (guarded by generation counter so stale responses from a signed-out user never overwrite the new account)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      const gen = ++authGenRef.current;
       setFirebaseUser(user);
       setAuthError(null);
+      setShowPaymentScreen(false);
+      setStatusBanner(null);
+
       if (!user) {
         setProfile(null);
         setPayments([]);
@@ -149,6 +212,7 @@ function CBTAppContent() {
         setFlashcards([]);
         setActiveExam(null);
         setActiveResult(null);
+        setDataLoading(false);
         setAuthReady(true);
         return;
       }
@@ -157,26 +221,37 @@ function CBTAppContent() {
       try {
         const profilePromise = ensureUserProfile(user);
         const paymentsPromise = fetchUserPayments(user.uid).catch((err) => {
-          console.error('Failed loading payments:', err);
+          if (authGenRef.current === gen && !isTransientNetworkError(err)) {
+            console.error('Failed loading payments:', err);
+          }
           return [] as PaymentSubmission[];
         });
         const resultsPromise = fetchExamResults(user.uid).catch((err) => {
-          console.error('Failed loading results:', err);
+          if (authGenRef.current === gen && !isTransientNetworkError(err)) {
+            console.error('Failed loading results:', err);
+          }
           return [] as ExamResultRecord[];
         });
         const cardsPromise = fetchFlashcards(user.uid).catch((err) => {
-          console.error('Failed loading flashcards:', err);
+          if (authGenRef.current === gen && !isTransientNetworkError(err)) {
+            console.error('Failed loading flashcards:', err);
+          }
           return [] as FlashcardItem[];
         });
         const adminPromise = isAdminUser(user)
           ? fetchAllPaymentsForAdmin().catch((err) => {
-              console.error('Failed loading admin payments:', err);
+              if (authGenRef.current === gen && !isTransientNetworkError(err)) {
+                console.error('Failed loading admin payments:', err);
+              }
               return [] as PaymentSubmission[];
             })
           : null;
 
         // Render dashboard as soon as user profile resolves
         const userProf = await profilePromise;
+        if (authGenRef.current !== gen || auth.currentUser?.uid !== user.uid) {
+          return;
+        }
         setProfile(userProf);
         setDataLoading(false);
         setAuthReady(true);
@@ -188,13 +263,17 @@ function CBTAppContent() {
           cardsPromise,
           adminPromise,
         ]);
+        if (authGenRef.current !== gen || auth.currentUser?.uid !== user.uid) {
+          return;
+        }
         setPayments(userPays);
         setResults(userResults);
         setFlashcards(userCards);
-        if (allPays) {
-          setAdminPayments(allPays);
-        }
+        setAdminPayments(allPays ?? []);
       } catch (err) {
+        if (authGenRef.current !== gen) {
+          return;
+        }
         console.error('Failed loading user data:', err);
         setAuthError(err instanceof Error ? err.message : 'Unable to load account data.');
         setDataLoading(false);
@@ -207,24 +286,34 @@ function CBTAppContent() {
   // Real-time subscription status sync (unlocks immediately once approved by owner)
   const uid = firebaseUser?.uid;
   useEffect(() => {
-    if (!authReady || !uid) return;
+    if (!authReady || !uid || auth.currentUser?.uid !== uid) return;
+    let active = true;
     const ref = doc(db, 'users', uid);
     const unsubscribe = onSnapshot(
       ref,
       (snap) => {
+        if (!active || auth.currentUser?.uid !== uid) return;
         if (snap.exists()) {
-          setProfile(snap.data() as UserProfile);
+          const updated = snap.data() as UserProfile;
+          cacheUserProfile(updated);
+          setProfile(updated);
         }
       },
       (error) => {
-        const code = (error as { code?: string })?.code;
-        if (code === 'unavailable') {
+        // Ignore expected listener teardown errors during sign-out or account switch
+        if (!active || !auth.currentUser || auth.currentUser.uid !== uid) {
+          return;
+        }
+        if (isTransientNetworkError(error)) {
           return;
         }
         handleFirestoreError(error, OperationType.GET, `users/${uid}`);
       }
     );
-    return unsubscribe;
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [authReady, uid]);
 
   const handleSignIn = async () => {
@@ -232,20 +321,62 @@ function CBTAppContent() {
     try {
       await signInWithGoogle();
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError('Pop-up was blocked by your browser. Allow pop-ups for this site and try again.');
+        return;
+      }
+      if (code === 'auth/network-request-failed') {
+        setAuthError('Network error during sign-in. Check your internet connection and try again.');
+        return;
+      }
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError('This domain is not authorized for Google Sign-In. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
+        return;
+      }
+      if (code === 'auth/internal-error') {
+        setAuthError(
+          'Google Sign-In could not complete (auth/internal-error). Check that this site domain is added under Firebase Console → Authentication → Settings → Authorized domains, allow pop-ups/third-party cookies, and try again.'
+        );
+        return;
+      }
       setAuthError(err instanceof Error ? err.message : 'Sign-in was cancelled or failed.');
     }
   };
 
   const handleSignOut = async () => {
     voice.stop();
-    await signOutUser();
+    // Invalidate pending loads and unmount active Firestore listeners BEFORE revoking auth token
+    authGenRef.current += 1;
+    setFirebaseUser(null);
+    setProfile(null);
+    setPayments([]);
+    setAdminPayments([]);
+    setResults([]);
+    setFlashcards([]);
+    setActiveExam(null);
+    setActiveResult(null);
+    setShowPaymentScreen(false);
+    setStatusBanner(null);
+    setAuthError(null);
     setView('dashboard');
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    try {
+      await signOutUser();
+    } catch (err) {
+      console.error('Sign-out warning:', err);
+    }
   };
 
   const handleSubmitPayment = async (payload: {
     senderName: string;
     reference: string;
     note: string;
+    receiptImageData?: string;
   }) => {
     if (!firebaseUser) return;
     const created = await submitOpayPayment(firebaseUser, payload);
@@ -281,6 +412,11 @@ function CBTAppContent() {
     selectedYear: YearSelection;
     useAIBoost: boolean;
   }) => {
+    if (!hasFullAccess && trialExamsRemaining <= 0) {
+      setShowPaymentScreen(true);
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
+    }
     setStartingExam(true);
     setStatusBanner(null);
     try {
@@ -359,6 +495,11 @@ function CBTAppContent() {
       setView('results');
       window.scrollTo({ top: 0, behavior: 'instant' });
 
+      const nextResultCount = Math.max(results.length, trialUsedOffset) + 1;
+      if (!hasFullAccess) {
+        recordTrialExamCompleted(firebaseUser.uid, nextResultCount);
+      }
+
       try {
         const saved = await saveExamResult(firebaseUser.uid, computed);
         setResults((prev) => [saved, ...prev]);
@@ -367,7 +508,7 @@ function CBTAppContent() {
         console.error('Could not save result:', err);
       }
     },
-    [activeExam, firebaseUser]
+    [activeExam, firebaseUser, hasFullAccess, recordTrialExamCompleted, results.length, trialUsedOffset]
   );
 
   const handleSaveFlashcardFromReview = async (item: ReviewItem) => {
@@ -413,6 +554,10 @@ function CBTAppContent() {
 
   const handleDeleteResult = async (resultId: string) => {
     if (!firebaseUser) return;
+    if (!hasFullAccess) {
+      setStatusBanner('Trial exam history cannot be deleted until your full package is active.');
+      return;
+    }
     await deleteExamResult(firebaseUser.uid, resultId);
     setResults((prev) => prev.filter((r) => r.id !== resultId));
   };
@@ -448,12 +593,26 @@ function CBTAppContent() {
     return <AuthGate onSignIn={handleSignIn} error={authError} />;
   }
 
-  // 4. OPay ₦3,000 Payment Gate (for non-admin unpaid/pending users)
-  if (!hasFullAccess) {
+  // 4. OPay ₦3,000 Payment Gate (shown when user clicks Upgrade, or automatically after 3 free trials unless reviewing past results/active exam)
+  const viewingSavedOutcome = Boolean(
+    activeExam || view === 'results' || view === 'analytics'
+  );
+  if (
+    !hasFullAccess &&
+    (showPaymentScreen || (trialExamsRemaining <= 0 && !viewingSavedOutcome))
+  ) {
     return (
       <PaymentGate
         profile={profile}
         payments={payments}
+        trialExamsRemaining={trialExamsRemaining}
+        trialLimit={FREE_TRIAL_EXAM_LIMIT}
+        hasPastResults={results.length > 0}
+        onContinueTrial={() => setShowPaymentScreen(false)}
+        onViewPastResults={() => {
+          setShowPaymentScreen(false);
+          setView('analytics');
+        }}
         onSubmitPayment={handleSubmitPayment}
         onRefreshStatus={handleRefreshPayments}
         onSignOut={handleSignOut}
@@ -527,7 +686,7 @@ function CBTAppContent() {
             })}
           </nav>
 
-          {/* Zone 3: Theme Toggle + Install CTA (Android, Tablet, Windows Laptop) */}
+          {/* Zone 3: Theme Toggle */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -538,18 +697,24 @@ function CBTAppContent() {
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            <PWAInstallButton compact />
           </div>
         </div>
       </header>
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 lg:py-8 pb-24 md:pb-12">
-        {view === 'dashboard' && (
+        {(view === 'dashboard' || (view === 'exam' && !activeExam) || (view === 'admin' && !isAdmin)) && (
           <Dashboard
             profile={profile}
             results={results}
             flashcardsCount={flashcards.length}
+            isTrialUser={isTrialUser}
+            trialExamsRemaining={trialExamsRemaining}
+            trialLimit={FREE_TRIAL_EXAM_LIMIT}
+            onOpenPayment={() => {
+              setShowPaymentScreen(true);
+              window.scrollTo({ top: 0, behavior: 'instant' });
+            }}
             onStartExam={handleStartExam}
             onOpenResult={(r) => {
               setActiveResult(r);
@@ -580,7 +745,7 @@ function CBTAppContent() {
             />
           )}
 
-          {view === 'analytics' && (
+          {(view === 'analytics' || (view === 'results' && !activeResult)) && (
             <AnalyticsHub
               results={results}
               darkMode={darkMode}
@@ -608,6 +773,12 @@ function CBTAppContent() {
               profile={profile}
               isAdmin={isAdmin}
               payments={payments}
+              trialExamsRemaining={trialExamsRemaining}
+              trialLimit={FREE_TRIAL_EXAM_LIMIT}
+              onOpenPayment={() => {
+                setShowPaymentScreen(true);
+                window.scrollTo({ top: 0, behavior: 'instant' });
+              }}
               darkMode={darkMode}
               onToggleDarkMode={() => setDarkMode((d) => !d)}
               onUpdateProfile={handleUpdateProfile}
@@ -620,6 +791,7 @@ function CBTAppContent() {
             <AdminPaymentsView
               payments={adminPayments}
               onRefresh={handleRefreshAdminPayments}
+              onLoadReceipt={fetchPaymentReceipt}
               onDecide={handleAdminDecide}
             />
           )}

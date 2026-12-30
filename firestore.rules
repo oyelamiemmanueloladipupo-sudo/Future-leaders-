@@ -33,7 +33,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isEmailVerified() && (
-        request.auth.token.email == 'jacknicolas293@gmail.com' ||
+        request.auth.token.email.lower() in ['jacknicolas293@gmail.com', 'piro20ten@gmail.com'] ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -70,7 +70,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'userId', 'userEmail', 'userName',
           'senderName', 'reference', 'amount', 'paymentMethod',
-          'note', 'status', 'adminNote', 'createdAt', 'updatedAt'
+          'note', 'status', 'adminNote', 'hasReceipt', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id == paymentId && isValidId(data.id) &&
         data.userId is string && isValidId(data.userId) &&
@@ -83,8 +83,21 @@ service cloud.firestore {
         data.note is string && data.note.size() <= 300 &&
         data.status in ['pending', 'approved', 'rejected'] &&
         data.adminNote is string && data.adminNote.size() <= 300 &&
+        (!('hasReceipt' in data) || data.hasReceipt is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentReceipt(data, paymentId) {
+      return data.keys().hasAll(['paymentId', 'userId', 'imageData', 'createdAt']) &&
+        data.keys().hasOnly(['paymentId', 'userId', 'imageData', 'createdAt']) &&
+        data.paymentId is string && data.paymentId == paymentId && isValidId(data.paymentId) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.imageData is string &&
+        data.imageData.size() >= 30 &&
+        data.imageData.size() <= 220000 &&
+        data.imageData.matches('^data:image/(jpeg|jpg|png|webp);base64,.*$') &&
+        data.createdAt is timestamp;
     }
 
     function isValidExamResult(data, userId, resultId) {
@@ -158,7 +171,7 @@ service cloud.firestore {
         isValidId(userId) &&
         isOwner(userId) &&
         isValidUserProfile(incoming(), userId) &&
-        incoming().email == request.auth.token.email &&
+        incoming().email.lower() == request.auth.token.email.lower() &&
         incoming().subscriptionStatus == 'unpaid' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -203,7 +216,14 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/users/$(userId));
 
         allow update: if false;
-        allow delete: if isEmailVerified() && isValidId(userId) && isValidId(resultId) && isOwner(userId);
+        allow delete: if isEmailVerified() &&
+          isValidId(userId) &&
+          isValidId(resultId) &&
+          isOwner(userId) &&
+          (
+            isAdmin() ||
+            get(/databases/$(database)/documents/users/$(userId)).data.subscriptionStatus == 'active'
+          );
       }
 
       match /flashcards/{cardId} {
@@ -242,7 +262,7 @@ service cloud.firestore {
         isValidId(paymentId) &&
         isValidPayment(incoming(), paymentId) &&
         incoming().userId == request.auth.uid &&
-        incoming().userEmail == request.auth.token.email &&
+        incoming().userEmail.lower() == request.auth.token.email.lower() &&
         incoming().status == 'pending' &&
         incoming().adminNote == '' &&
         incoming().createdAt == request.time &&
@@ -266,6 +286,20 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
 
       allow delete: if false;
+    }
+
+    match /paymentReceipts/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if false;
+
+      allow create: if isEmailVerified() &&
+        isValidId(paymentId) &&
+        isValidPaymentReceipt(incoming(), paymentId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update, delete: if false;
     }
   }
 }

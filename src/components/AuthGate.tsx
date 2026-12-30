@@ -102,8 +102,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSignIn, error }) => {
             Sign in to your profile
           </h2>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Save your exam scores, review corrections, track weak topics, sync flashcards, and
-            manage your full package access across sessions.
+            Continue on your phone, tablet, or laptop anytime — even if you change phones. Just
+            sign in with the exact same Gmail account and password to keep your paid access, exam
+            history, analytics, and flashcards synced.
           </p>
 
           {error && (
@@ -127,8 +128,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSignIn, error }) => {
           </button>
 
           <p className="mt-5 text-xs text-slate-500 dark:text-slate-400 text-center leading-relaxed">
-            One-time full access package: ₦3,000 via OPay transfer. Your account keeps your exam
-            history and flashcards safe.
+            Includes 3 free practice exams. One-time full access package: ₦3,000 via OPay
+            transfer — verified only for your signed-in Gmail account.
           </p>
         </div>
 

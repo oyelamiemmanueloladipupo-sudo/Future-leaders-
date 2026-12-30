@@ -10,12 +10,14 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
   initializeFirestore,
   limit,
+  memoryLocalCache,
   orderBy,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -30,7 +32,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
-  ADMIN_EMAIL,
+  ADMIN_EMAILS,
   ExamResultRecord,
   FlashcardItem,
   OPAY_DETAILS,
@@ -45,7 +47,7 @@ function createFirestoreDb(): Firestore {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
@@ -54,13 +56,75 @@ function createFirestoreDb(): Firestore {
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+          ignoreUndefinedProperties: true,
+          localCache: memoryLocalCache(),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 
 export const db = createFirestoreDb();
+
+export function isTransientNetworkError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  if (code === 'unavailable' || code === 'deadline-exceeded') {
+    return true;
+  }
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    msg.includes('offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('network')
+  );
+}
+
+export async function reconnectFirestoreNetwork(): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
+  try {
+    await enableNetwork(db);
+  } catch {
+    // Firestore will continue retrying automatically when connectivity stabilizes
+  }
+}
+
+const PROFILE_CACHE_PREFIX = 'fl_cbt_profile_';
+
+export function cacheUserProfile(profile: UserProfile): void {
+  try {
+    localStorage.setItem(`${PROFILE_CACHE_PREFIX}${profile.uid}`, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
+function readCachedUserProfile(uid: string): UserProfile | null {
+  try {
+    const raw = localStorage.getItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserProfile;
+    if (parsed && parsed.uid === uid && parsed.email) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -121,11 +185,7 @@ export async function testConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    const code = (error as { code?: string })?.code;
-    if (
-      code === 'unavailable' ||
-      (error instanceof Error && error.message.toLowerCase().includes('offline'))
-    ) {
+    if (isTransientNetworkError(error)) {
       // Transient connectivity issue — Firestore remains usable via local cache and auto-reconnects
       return;
     }
@@ -133,9 +193,9 @@ export async function testConnection(): Promise<void> {
 }
 
 export function isAdminUser(user: User | null): boolean {
-  return Boolean(
-    user && user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
-  );
+  if (!user || !user.emailVerified || !user.email) return false;
+  const emailLower = user.email.toLowerCase();
+  return ADMIN_EMAILS.some((admin) => admin.toLowerCase() === emailLower);
 }
 
 export function sanitizeId(raw: string): string {
@@ -170,12 +230,29 @@ export async function signOutUser(): Promise<void> {
 
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   const ref = doc(db, 'users', user.uid);
+  const fallbackProfile: UserProfile = readCachedUserProfile(user.uid) ?? {
+    uid: sanitizeId(user.uid),
+    email: (user.email || 'student@example.com').slice(0, 200),
+    displayName: (user.displayName || 'Future Leader').slice(0, 120),
+    photoURL: (user.photoURL || '').slice(0, 500),
+    targetScore: 300,
+    preferredSubjects: ['Mathematics', 'Physics', 'Chemistry'] as [string, string, string],
+    subscriptionStatus: 'unpaid',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      return snap.data() as UserProfile;
+      const existing = snap.data() as UserProfile;
+      cacheUserProfile(existing);
+      return existing;
     }
   } catch (error) {
+    if (isTransientNetworkError(error)) {
+      return fallbackProfile;
+    }
     handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
   }
 
@@ -193,12 +270,17 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
 
   try {
     await setDoc(ref, profileData);
-    return {
+    const created: UserProfile = {
       ...profileData,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    cacheUserProfile(created);
+    return created;
   } catch (error) {
+    if (isTransientNetworkError(error)) {
+      return fallbackProfile;
+    }
     handleFirestoreError(error, OperationType.CREATE, `users/${user.uid}`);
   }
 }
@@ -228,7 +310,7 @@ export async function updateUserPreferences(
 
 export async function submitOpayPayment(
   user: User,
-  payload: { senderName: string; reference: string; note: string }
+  payload: { senderName: string; reference: string; note: string; receiptImageData?: string }
 ): Promise<PaymentSubmission> {
   const paymentId = generateSafeId('pay');
   const paymentRef = doc(db, 'payments', paymentId);
@@ -237,6 +319,13 @@ export async function submitOpayPayment(
   const cleanSender = payload.senderName.trim().slice(0, 120);
   const cleanRef = payload.reference.trim().slice(0, 100);
   const cleanNote = payload.note.trim().slice(0, 300);
+  const validReceipt =
+    payload.receiptImageData &&
+    payload.receiptImageData.startsWith('data:image/') &&
+    payload.receiptImageData.length <= 220000
+      ? payload.receiptImageData
+      : '';
+  const hasReceipt = validReceipt.length > 0;
 
   const paymentDoc = {
     id: paymentId,
@@ -250,6 +339,7 @@ export async function submitOpayPayment(
     note: cleanNote,
     status: 'pending' as const,
     adminNote: '',
+    hasReceipt,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -257,6 +347,15 @@ export async function submitOpayPayment(
   try {
     const batch = writeBatch(db);
     batch.set(paymentRef, paymentDoc);
+    if (hasReceipt) {
+      const receiptRef = doc(db, 'paymentReceipts', paymentId);
+      batch.set(receiptRef, {
+        paymentId,
+        userId: user.uid,
+        imageData: validReceipt,
+        createdAt: serverTimestamp(),
+      });
+    }
     batch.update(userRef, {
       subscriptionStatus: 'pending',
       updatedAt: serverTimestamp(),
@@ -269,6 +368,23 @@ export async function submitOpayPayment(
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `payments/${paymentId}`);
+  }
+}
+
+export async function fetchPaymentReceipt(paymentId: string): Promise<string | null> {
+  const safeId = sanitizeId(paymentId);
+  try {
+    const snap = await getDoc(doc(db, 'paymentReceipts', safeId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as { imageData?: string };
+    return typeof data.imageData === 'string' && data.imageData.startsWith('data:image/')
+      ? data.imageData
+      : null;
+  } catch (error) {
+    if (isTransientNetworkError(error)) {
+      return null;
+    }
+    handleFirestoreError(error, OperationType.GET, `paymentReceipts/${safeId}`);
   }
 }
 

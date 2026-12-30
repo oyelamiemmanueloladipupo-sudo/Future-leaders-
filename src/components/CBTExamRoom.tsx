@@ -174,7 +174,27 @@ export const CBTExamRoom: React.FC<CBTExamRoomProps> = ({
     onSubmitExam(elapsed);
   };
 
-  if (!currentQ) return null;
+  if (!currentQ) {
+    return (
+      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-[#090F1D] p-6">
+        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+            Could not load this question
+          </h2>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+            Please return to the Practice Dashboard and start your exam again.
+          </p>
+          <button
+            type="button"
+            onClick={onAbortExam}
+            className="mt-6 inline-flex items-center justify-center rounded-xl bg-[#0B4DBB] hover:bg-[#093E99] text-white px-5 py-2.5 text-sm font-semibold cursor-pointer"
+          >
+            Back to Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const selectedOpt = session.answers[currentQ.id];
   const isFlagged = Boolean(session.flagged[currentQ.id]);

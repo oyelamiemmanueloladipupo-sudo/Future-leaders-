@@ -27,6 +27,10 @@ interface DashboardProps {
   profile: UserProfile;
   results: ExamResultRecord[];
   flashcardsCount: number;
+  isTrialUser?: boolean;
+  trialExamsRemaining?: number;
+  trialLimit?: number;
+  onOpenPayment?: () => void;
   onStartExam: (config: {
     optionalSubjects: [string, string, string];
     selectedYear: YearSelection;
@@ -44,6 +48,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   profile,
   results,
   flashcardsCount,
+  isTrialUser = false,
+  trialExamsRemaining = 0,
+  trialLimit = 3,
+  onOpenPayment,
   onStartExam,
   onOpenResult,
   onNavigate,
@@ -154,6 +162,31 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Free Trial Banner (only visible for unpaid students) */}
+      {isTrialUser && onOpenPayment && (
+        <section className="rounded-2xl border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/30 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-amber-900 dark:text-amber-200">
+              {trialExamsRemaining > 0
+                ? `Free Trial: ${trialExamsRemaining} of ${trialLimit} practice exams remaining`
+                : `All ${trialLimit} free trial exams completed`}
+            </p>
+            <p className="mt-0.5 text-xs text-amber-800 dark:text-amber-300">
+              {trialExamsRemaining > 0
+                ? 'Try full 180-question exams free before completing your one-time ₦3,000 OPay registration.'
+                : 'Complete your one-time ₦3,000 OPay transfer to unlock unlimited exams.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenPayment}
+            className="min-h-[40px] px-4 rounded-xl bg-[#0B4DBB] hover:bg-[#093E99] text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Pay ₦3,000 to Unlock
+          </button>
+        </section>
+      )}
 
       {/* Summary KPI Row */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">

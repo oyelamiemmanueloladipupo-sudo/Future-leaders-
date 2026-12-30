@@ -4,7 +4,19 @@ import App from './App.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined') {
-  registerSW({ immediate: true });
+  if (import.meta.env.PROD) {
+    registerSW({ immediate: true });
+  } else if ('serviceWorker' in navigator) {
+    // Clear any previously registered dev service worker so stale caches cannot cause blank screens
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        for (const reg of regs) {
+          reg.unregister().catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

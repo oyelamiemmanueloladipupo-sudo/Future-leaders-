@@ -1,4 +1,11 @@
-export const ADMIN_EMAIL = 'jacknicolas293@gmail.com';
+export const ADMIN_EMAILS = [
+  'jacknicolas293@gmail.com',
+  'piro20ten@gmail.com',
+] as const;
+
+export const ADMIN_EMAIL = ADMIN_EMAILS[0];
+
+export const FREE_TRIAL_EXAM_LIMIT = 3;
 
 export const OPAY_DETAILS = {
   provider: 'OPay',
@@ -146,6 +153,7 @@ export interface PaymentSubmission {
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   adminNote: string;
+  hasReceipt?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
   createdAtIso?: string;

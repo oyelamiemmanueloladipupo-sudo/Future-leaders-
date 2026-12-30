@@ -16,12 +16,14 @@ import {
   UserProfile,
 } from '../types/cbt';
 import { VoiceSettings } from '../hooks/useVoiceAssistant';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileViewProps {
   profile: UserProfile;
   isAdmin: boolean;
   payments: PaymentSubmission[];
+  trialExamsRemaining?: number;
+  trialLimit?: number;
+  onOpenPayment?: () => void;
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onUpdateProfile: (updates: {
@@ -44,6 +46,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   isAdmin,
   payments,
+  trialExamsRemaining = 0,
+  trialLimit = 3,
+  onOpenPayment,
   darkMode,
   onToggleDarkMode,
   onUpdateProfile,
@@ -92,7 +97,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             Profile & Preferences
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            Manage your account, study theme, voice assistant, and package status.
+            Sign in with this same Gmail and password on any phone, tablet, or laptop to keep your account, paid access, and results synced.
           </p>
         </div>
 
@@ -131,15 +136,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>
                 {isAdmin
-                  ? 'Owner Access Active'
+                  ? 'Owner / Admin Access Active'
                   : profile.subscriptionStatus === 'active'
                     ? 'Full CBT Package Active (₦3,000 Paid)'
-                    : 'Package Pending'}
+                    : profile.subscriptionStatus === 'pending'
+                      ? `Payment Pending · ${trialExamsRemaining}/${trialLimit} Free Exams Left`
+                      : `Free Trial (${trialExamsRemaining}/${trialLimit} Exams Remaining)`}
               </span>
             </p>
           </div>
         </div>
-        <PWAInstallButton compact />
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!isAdmin && profile.subscriptionStatus !== 'active' && onOpenPayment && (
+            <button
+              type="button"
+              onClick={onOpenPayment}
+              className="min-h-[40px] px-4 rounded-xl bg-[#0B4DBB] hover:bg-[#093E99] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+            >
+              Upgrade (₦3,000)
+            </button>
+          )}
+        </div>
       </section>
 
       {/* Study Preferences Form */}

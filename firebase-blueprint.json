@@ -33,10 +33,23 @@
         "note": { "type": "string", "maxLength": 300 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "adminNote": { "type": "string", "maxLength": 300 },
+        "hasReceipt": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "userEmail", "userName", "senderName", "reference", "amount", "paymentMethod", "note", "status", "adminNote", "createdAt", "updatedAt"]
+    },
+    "PaymentReceipt": {
+      "title": "PaymentReceipt",
+      "description": "Compressed transfer receipt screenshot linked to a payment submission.",
+      "type": "object",
+      "properties": {
+        "paymentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "imageData": { "type": "string", "maxLength": 220000, "pattern": "^data:image/(jpeg|jpg|png|webp);base64," },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["paymentId", "userId", "imageData", "createdAt"]
     },
     "ExamResult": {
       "title": "ExamResult",
@@ -92,6 +105,10 @@
     "/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PaymentSubmission" },
       "description": "OPay 3000 NGN transfer submissions awaiting or completed verification."
+    },
+    "/paymentReceipts/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentReceipt" },
+      "description": "Private compressed receipt screenshots accessible only to the uploader and admins."
     },
     "/users/{userId}/examResults/{resultId}": {
       "schema": { "$ref": "#/entities/ExamResult" },
