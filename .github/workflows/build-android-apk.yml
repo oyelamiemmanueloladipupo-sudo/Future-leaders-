@@ -1,4 +1,4 @@
-```yaml
+
 name: Build Release-Signed Android APK
 
 on:
@@ -271,4 +271,3 @@ jobs:
             Version code: ${{ env.VERSION_CODE }}
             Signing mode: ${{ env.SIGNING_MODE }}
           files: release-output/future-leaders-cbt-release-signed.apk
-```
