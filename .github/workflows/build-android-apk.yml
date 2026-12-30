@@ -1,4 +1,4 @@
-
+```yaml
 name: Build Release-Signed Android APK
 
 on:
@@ -14,6 +14,7 @@ on:
         required: false
         default: '1'
         type: string
+
   push:
     branches:
       - main
@@ -27,7 +28,7 @@ jobs:
   build-android-release:
     name: Build & Sign Future Leaders CBT APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -46,11 +47,16 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
       - name: Install ImageMagick
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq imagemagick
+          sudo apt-get install -y imagemagick
 
       - name: Install web dependencies
         run: |
@@ -60,7 +66,11 @@ jobs:
         run: npm run build
 
       - name: Install Capacitor Android tooling
-        run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+        run: |
+          npm install --no-save --legacy-peer-deps \
+            @capacitor/core \
+            @capacitor/cli \
+            @capacitor/android
 
       - name: Generate and sync Android project
         run: |
@@ -74,20 +84,31 @@ jobs:
           MASK_SRC="public/pwa-maskable-512x512.png"
           RES_DIR="android/app/src/main/res"
 
-          test -f "$ICON_SRC"
-          test -f "$MASK_SRC"
+          test -f "$ICON_SRC" || {
+            echo "Missing launcher icon: $ICON_SRC"
+            exit 1
+          }
+
+          test -f "$MASK_SRC" || {
+            echo "Missing maskable icon: $MASK_SRC"
+            exit 1
+          }
 
           for entry in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
             IFS=':' read -r density size fg <<< "$entry"
+
             OUT="$RES_DIR/mipmap-$density"
             mkdir -p "$OUT"
 
             convert "$ICON_SRC" -resize "${size}x${size}" "$OUT/ic_launcher.png"
+
             convert "$MASK_SRC" -resize "${fg}x${fg}" "$OUT/ic_launcher_foreground.png"
+
             convert "$ICON_SRC" -resize "${size}x${size}" "$OUT/ic_launcher_round.png"
           done
 
           mkdir -p "$RES_DIR/values"
+
           cat > "$RES_DIR/values/ic_launcher_background.xml" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -157,6 +178,7 @@ jobs:
           set -euo pipefail
 
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)"
+
           ZIPALIGN="$BUILD_TOOLS/zipalign"
           APKSIGNER="$BUILD_TOOLS/apksigner"
 
@@ -183,7 +205,7 @@ jobs:
              [ -n "${ANDROID_KEY_ALIAS:-}" ] && \
              [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
 
-            echo "Signing with permanent release keystore..."
+            echo "Using permanent release keystore..."
 
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
 
@@ -194,7 +216,7 @@ jobs:
             echo "SIGNING_MODE=permanent" >> "$GITHUB_ENV"
 
           else
-            echo "Generating temporary signing keystore..."
+            echo "::warning::Permanent signing secrets are missing. A temporary keystore will be generated."
 
             export SIGN_KS_PASS="$(openssl rand -hex 24)"
             export SIGN_KEY_PASS="$SIGN_KS_PASS"
@@ -244,8 +266,9 @@ jobs:
         with:
           name: Future Leaders CBT ${{ github.ref_name }}
           body: |
-            Release-signed Android APK for Future Leaders CBT App.
+            Release-signed Android APK for Future Leaders CBT.
             Version: ${{ env.VERSION_NAME }}
             Version code: ${{ env.VERSION_CODE }}
             Signing mode: ${{ env.SIGNING_MODE }}
           files: release-output/future-leaders-cbt-release-signed.apk
+```
