@@ -27,6 +27,29 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok' });
 });
 
+function sendLegalPage(res: Response, filename: 'privacy.html' | 'terms.html') {
+  const targetDir = isProduction ? path.resolve(__dirname, 'dist') : path.resolve(__dirname, 'public');
+  const filePath = path.join(targetDir, filename);
+  if (fs.existsSync(filePath)) {
+    res.type('text/html').sendFile(filePath);
+    return;
+  }
+  const fallbackPath = path.join(path.resolve(__dirname, 'public'), filename);
+  if (fs.existsSync(fallbackPath)) {
+    res.type('text/html').sendFile(fallbackPath);
+    return;
+  }
+  res.status(404).send('Page not found.');
+}
+
+app.get(['/privacy', '/privacy/'], (_req: Request, res: Response) => {
+  sendLegalPage(res, 'privacy.html');
+});
+
+app.get(['/terms', '/terms/'], (_req: Request, res: Response) => {
+  sendLegalPage(res, 'terms.html');
+});
+
 app.post('/api/questions/generate', async (req: Request, res: Response) => {
   try {
     if (!process.env.GEMINI_API_KEY) {

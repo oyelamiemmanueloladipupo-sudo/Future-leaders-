@@ -131,6 +131,28 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSignIn, error }) => {
             Includes 3 free practice exams. One-time full access package: ₦3,000 via OPay
             transfer — verified only for your signed-in Gmail account.
           </p>
+
+          <p className="mt-4 text-[11px] text-slate-500 dark:text-slate-400 text-center">
+            By continuing, you agree to our{' '}
+            <a
+              href="/terms"
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-[#0B4DBB] dark:text-blue-400 hover:underline"
+            >
+              Terms of Service
+            </a>{' '}
+            and{' '}
+            <a
+              href="/privacy"
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-[#0B4DBB] dark:text-blue-400 hover:underline"
+            >
+              Privacy Policy
+            </a>
+            .
+          </p>
         </div>
 
         <p className="mt-6 text-xs text-slate-500 dark:text-slate-400 lg:hidden">

@@ -348,8 +348,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         )}
       </section>
 
-      <footer className="text-xs text-slate-500 dark:text-slate-400 text-center pb-4">
-        Future Leaders CBT App · Developed by Emmanuel Tech
+      <footer className="text-xs text-slate-500 dark:text-slate-400 text-center pb-4 space-y-1.5">
+        <p>
+          <a href="/privacy" target="_blank" rel="noreferrer" className="text-[#0B4DBB] dark:text-blue-400 hover:underline font-medium">
+            Privacy Policy
+          </a>
+          <span className="mx-2">·</span>
+          <a href="/terms" target="_blank" rel="noreferrer" className="text-[#0B4DBB] dark:text-blue-400 hover:underline font-medium">
+            Terms of Service
+          </a>
+        </p>
+        <p>Future Leaders CBT App · Developed by Emmanuel Tech</p>
       </footer>
     </div>
   );
