@@ -47,10 +47,13 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses || true
+
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
@@ -63,6 +66,14 @@ jobs:
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
+
+      - name: Verify Capacitor configuration
+        run: |
+          if [ ! -f capacitor.config.ts ] && \
+             [ ! -f capacitor.config.json ]; then
+            echo "::error::Capacitor configuration not found."
+            exit 1
+          fi
 
       - name: Build web application
         run: npm run build
@@ -146,6 +157,11 @@ jobs:
 
           GRADLE="android/app/build.gradle"
 
+          if [ ! -f "$GRADLE" ]; then
+            echo "::error::Android app build.gradle not found."
+            exit 1
+          fi
+
           sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" "$GRADLE"
           sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" "$GRADLE"
 
@@ -202,7 +218,7 @@ jobs:
             echo "SIGNING_MODE=permanent" >> "$GITHUB_ENV"
 
           else
-            echo "::error::Permanent signing secrets are missing. Configure all four ANDROID signing secrets before building."
+            echo "::error::Permanent signing secrets are missing."
             exit 1
           fi
 
