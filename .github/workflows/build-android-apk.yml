@@ -5,12 +5,12 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'App version name (e.g. 1.0.0)'
+        description: App version name
         required: false
         default: '1.0.0'
         type: string
       version_code:
-        description: 'Numeric Android versionCode'
+        description: Android version code
         required: false
         default: '1'
         type: string
@@ -26,233 +26,201 @@ permissions:
 
 jobs:
   build-android-release:
-    name: Build & Sign Future Leaders CBT APK
+    name: Build and Sign Future Leaders CBT APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Setup Java 21 (Temurin)
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '21'
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
       - name: Install ImageMagick
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y imagemagick
 
-      - name: Install web dependencies
-        run: |
-          npm install --legacy-peer-deps
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
 
-      - name: Build production web bundle
+      - name: Build web application
         run: npm run build
 
-      - name: Install Capacitor Android tooling
+      - name: Install Capacitor
         run: |
           npm install --no-save --legacy-peer-deps \
             @capacitor/core \
             @capacitor/cli \
             @capacitor/android
 
-      - name: Generate and sync Android project
+      - name: Generate Android project
         run: |
-          rm -rf android
           npx cap add android
           npx cap sync android
 
-      - name: Apply Future Leaders launcher icons
+      - name: Configure launcher icons
         run: |
-          ICON_SRC="public/pwa-512x512.png"
-          MASK_SRC="public/pwa-maskable-512x512.png"
-          RES_DIR="android/app/src/main/res"
+          ICON="public/pwa-512x512.png"
+          MASK="public/pwa-maskable-512x512.png"
+          RES="android/app/src/main/res"
 
-          test -f "$ICON_SRC" || {
-            echo "Missing launcher icon: $ICON_SRC"
+          test -f "$ICON" || {
+            echo "Launcher icon missing"
             exit 1
           }
 
-          test -f "$MASK_SRC" || {
-            echo "Missing maskable icon: $MASK_SRC"
+          test -f "$MASK" || {
+            echo "Maskable icon missing"
             exit 1
           }
 
           for entry in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
             IFS=':' read -r density size fg <<< "$entry"
 
-            OUT="$RES_DIR/mipmap-$density"
-            mkdir -p "$OUT"
+            DIR="$RES/mipmap-$density"
+            mkdir -p "$DIR"
 
-            convert "$ICON_SRC" -resize "${size}x${size}" "$OUT/ic_launcher.png"
-
-            convert "$MASK_SRC" -resize "${fg}x${fg}" "$OUT/ic_launcher_foreground.png"
-
-            convert "$ICON_SRC" -resize "${size}x${size}" "$OUT/ic_launcher_round.png"
+            convert "$ICON" -resize "${size}x${size}" "$DIR/ic_launcher.png"
+            convert "$MASK" -resize "${fg}x${fg}" "$DIR/ic_launcher_foreground.png"
+            convert "$ICON" -resize "${size}x${size}" "$DIR/ic_launcher_round.png"
           done
 
-          mkdir -p "$RES_DIR/values"
+          mkdir -p "$RES/values"
 
-          cat > "$RES_DIR/values/ic_launcher_background.xml" <<'EOF'
+          cat > "$RES/values/ic_launcher_background.xml" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <color name="ic_launcher_background">#0B4DBB</color>
+            <color name="ic_launcher_background">#0B4DBB</color>
           </resources>
           EOF
 
-      - name: Set Android version and HTTPS permission
+      - name: Configure Android version
         env:
-          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
-          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          RUN_NUMBER: ${{ github.run_number }}
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          if [ -n "$INPUT_VERSION_NAME" ]; then
-            VERSION_NAME="$INPUT_VERSION_NAME"
-          elif [ "$REF_TYPE" = "tag" ]; then
+          VERSION_NAME="${INPUT_VERSION_NAME:-1.0.${RUN_NUMBER}}"
+
+          if [ "$REF_TYPE" = "tag" ] && [ -z "$INPUT_VERSION_NAME" ]; then
             VERSION_NAME="${REF_NAME#v}"
-          else
-            VERSION_NAME="1.0.${RUN_NUMBER}"
           fi
 
+          VERSION_CODE="${INPUT_VERSION_CODE:-$RUN_NUMBER}"
+
           if ! [[ "$VERSION_NAME" =~ ^[0-9]+(\.[0-9]+){1,2}(-[A-Za-z0-9.]+)?$ ]]; then
-            echo "Invalid version name: $VERSION_NAME"
+            echo "Invalid version name"
             exit 1
           fi
 
-          if [ -n "$INPUT_VERSION_CODE" ]; then
-            VERSION_CODE="$INPUT_VERSION_CODE"
-          else
-            VERSION_CODE="$RUN_NUMBER"
-          fi
-
           if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
-            echo "Invalid version code: $VERSION_CODE"
+            echo "Invalid version code"
             exit 1
           fi
 
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
-          GRADLE_FILE="android/app/build.gradle"
+          GRADLE="android/app/build.gradle"
 
-          sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" "$GRADLE_FILE"
-          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" "$GRADLE_FILE"
+          sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" "$GRADLE"
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" "$GRADLE"
 
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-
-          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
-            sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
-          fi
-
-      - name: Build Android release APK
+      - name: Build Android APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Zipalign and sign release APK
+      - name: Sign Android APK
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
 
-          BUILD_TOOLS="$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)"
+          TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
 
-          ZIPALIGN="$BUILD_TOOLS/zipalign"
-          APKSIGNER="$BUILD_TOOLS/apksigner"
+          UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
 
-          if [ -f "android/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
-            UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          elif [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
-            UNSIGNED_APK="android/app/build/outputs/apk/release/app-release.apk"
-          else
-            echo "Release APK not found!"
+          if [ ! -f "$UNSIGNED" ]; then
+            UNSIGNED="android/app/build/outputs/apk/release/app-release.apk"
+          fi
+
+          test -f "$UNSIGNED" || {
+            echo "APK was not generated"
             find android/app/build/outputs/apk -type f
             exit 1
-          fi
+          }
 
           mkdir -p release-output
 
-          ALIGNED_APK="release-output/app-release-aligned.apk"
-          SIGNED_APK="release-output/future-leaders-cbt-release-signed.apk"
-          KEYSTORE_PATH="/tmp/fl-release-key.jks"
+          KS="/tmp/future-leaders.jks"
+          ALIGNED="release-output/aligned.apk"
+          SIGNED="release-output/future-leaders-cbt-release-signed.apk"
 
-          trap 'rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"' EXIT
+          trap 'rm -f "$KS" "$ALIGNED"' EXIT
 
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && \
-             [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && \
-             [ -n "${ANDROID_KEY_ALIAS:-}" ] && \
-             [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+          if [ -n "${KEYSTORE:-}" ] && \
+             [ -n "${STORE_PASSWORD:-}" ] && \
+             [ -n "${KEY_ALIAS:-}" ] && \
+             [ -n "${KEY_PASSWORD:-}" ]; then
 
-            echo "Using permanent release keystore..."
+            echo "Using permanent signing key"
 
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
+            printf '%s' "$KEYSTORE" | tr -d '\r\n ' | base64 -d > "$KS"
 
-            export SIGN_KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
-            export SIGN_KEY_PASS="$ANDROID_KEY_PASSWORD"
-            export SIGN_ALIAS="$ANDROID_KEY_ALIAS"
+            export KS_PASS="$STORE_PASSWORD"
+            export KEY_PASS="$KEY_PASSWORD"
+            export ALIAS="$KEY_ALIAS"
 
             echo "SIGNING_MODE=permanent" >> "$GITHUB_ENV"
 
           else
-            echo "::warning::Permanent signing secrets are missing. A temporary keystore will be generated."
-
-            export SIGN_KS_PASS="$(openssl rand -hex 24)"
-            export SIGN_KEY_PASS="$SIGN_KS_PASS"
-            export SIGN_ALIAS="futureleaders"
-
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_PATH" \
-              -storepass:env SIGN_KS_PASS \
-              -alias "$SIGN_ALIAS" \
-              -keypass:env SIGN_KEY_PASS \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Future Leaders CBT, OU=Emmanuel Tech, O=Emmanuel Tech, L=Lagos, S=Lagos, C=NG"
-
-            echo "SIGNING_MODE=temporary" >> "$GITHUB_ENV"
+            echo "::error::Permanent signing secrets are missing. Configure all four ANDROID signing secrets before building."
+            exit 1
           fi
 
-          "$ZIPALIGN" -v -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
 
-          "$APKSIGNER" sign \
-            --ks "$KEYSTORE_PATH" \
-            --ks-key-alias "$SIGN_ALIAS" \
-            --ks-pass env:SIGN_KS_PASS \
-            --key-pass env:SIGN_KEY_PASS \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out "$SIGNED_APK" \
-            "$ALIGNED_APK"
+          "$TOOLS/apksigner" sign \
+            --ks "$KS" \
+            --ks-key-alias "$ALIAS" \
+            --ks-pass env:KS_PASS \
+            --key-pass env:KEY_PASS \
+            --out "$SIGNED" \
+            "$ALIGNED"
 
-          "$APKSIGNER" verify --verbose "$SIGNED_APK"
+          "$TOOLS/apksigner" verify --verbose "$SIGNED"
 
-          ls -lh "$SIGNED_APK"
+          ls -lh "$SIGNED"
 
-      - name: Upload release-signed APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: future-leaders-cbt-release-signed-apk
@@ -266,8 +234,8 @@ jobs:
         with:
           name: Future Leaders CBT ${{ github.ref_name }}
           body: |
-            Release-signed Android APK for Future Leaders CBT.
+            Future Leaders CBT Android Release
             Version: ${{ env.VERSION_NAME }}
-            Version code: ${{ env.VERSION_CODE }}
-            Signing mode: ${{ env.SIGNING_MODE }}
+            Version Code: ${{ env.VERSION_CODE }}
+            Signing: ${{ env.SIGNING_MODE }}
           files: release-output/future-leaders-cbt-release-signed.apk
