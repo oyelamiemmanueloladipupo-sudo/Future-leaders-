@@ -53,7 +53,6 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses || true
-
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
@@ -69,11 +68,11 @@ jobs:
 
       - name: Verify Capacitor configuration
         run: |
-          if [ ! -f capacitor.config.ts ] && \
-             [ ! -f capacitor.config.json ]; then
-            echo "::error::Capacitor configuration not found."
+          test -f capacitor.config.ts || \
+          test -f capacitor.config.json || {
+            echo "::error::Capacitor configuration missing."
             exit 1
-          fi
+          }
 
       - name: Build web application
         run: npm run build
@@ -96,19 +95,11 @@ jobs:
           MASK="public/pwa-maskable-512x512.png"
           RES="android/app/src/main/res"
 
-          test -f "$ICON" || {
-            echo "Launcher icon missing"
-            exit 1
-          }
-
-          test -f "$MASK" || {
-            echo "Maskable icon missing"
-            exit 1
-          }
+          test -f "$ICON"
+          test -f "$MASK"
 
           for entry in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
             IFS=':' read -r density size fg <<< "$entry"
-
             DIR="$RES/mipmap-$density"
             mkdir -p "$DIR"
 
@@ -131,39 +122,38 @@ jobs:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
           RUN_NUMBER: ${{ github.run_number }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
         run: |
           VERSION_NAME="${INPUT_VERSION_NAME:-1.0.${RUN_NUMBER}}"
-
-          if [ "$REF_TYPE" = "tag" ] && [ -z "$INPUT_VERSION_NAME" ]; then
-            VERSION_NAME="${REF_NAME#v}"
-          fi
-
           VERSION_CODE="${INPUT_VERSION_CODE:-$RUN_NUMBER}"
 
           if ! [[ "$VERSION_NAME" =~ ^[0-9]+(\.[0-9]+){1,2}(-[A-Za-z0-9.]+)?$ ]]; then
-            echo "Invalid version name"
+            echo "::error::Invalid version name."
             exit 1
           fi
 
           if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
-            echo "Invalid version code"
+            echo "::error::Invalid version code."
             exit 1
           fi
-
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
           GRADLE="android/app/build.gradle"
+          test -f "$GRADLE"
 
-          if [ ! -f "$GRADLE" ]; then
-            echo "::error::Android app build.gradle not found."
+          grep -q 'versionCode ' "$GRADLE" || {
+            echo "::error::versionCode not found."
             exit 1
-          fi
+          }
+
+          grep -q 'versionName ' "$GRADLE" || {
+            echo "::error::versionName not found."
+            exit 1
+          }
 
           sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" "$GRADLE"
           sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" "$GRADLE"
+
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
       - name: Build Android APK
         working-directory: android
@@ -171,7 +161,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Sign Android APK
+      - name: Prepare signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -180,35 +170,20 @@ jobs:
         run: |
           set -euo pipefail
 
-          TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          mkdir -p signing release-output
 
-          UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          KS="$GITHUB_WORKSPACE/signing/future-leaders-release.jks"
+          CREDENTIALS="$GITHUB_WORKSPACE/signing/KEEP-THIS-SIGNING-INFO.txt"
 
-          if [ ! -f "$UNSIGNED" ]; then
-            UNSIGNED="android/app/build/outputs/apk/release/app-release.apk"
-          fi
+          COUNT=0
+          for value in "$KEYSTORE" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD"; do
+            if [ -n "$value" ]; then
+              COUNT=$((COUNT + 1))
+            fi
+          done
 
-          test -f "$UNSIGNED" || {
-            echo "APK was not generated"
-            find android/app/build/outputs/apk -type f
-            exit 1
-          }
-
-          mkdir -p release-output
-
-          KS="/tmp/future-leaders.jks"
-          ALIGNED="release-output/aligned.apk"
-          SIGNED="release-output/future-leaders-cbt-release-signed.apk"
-
-          trap 'rm -f "$KS" "$ALIGNED"' EXIT
-
-          if [ -n "${KEYSTORE:-}" ] && \
-             [ -n "${STORE_PASSWORD:-}" ] && \
-             [ -n "${KEY_ALIAS:-}" ] && \
-             [ -n "${KEY_PASSWORD:-}" ]; then
-
-            echo "Using permanent signing key"
-
+          if [ "$COUNT" -eq 4 ]; then
+            echo "Using existing permanent signing key."
             printf '%s' "$KEYSTORE" | tr -d '\r\n ' | base64 -d > "$KS"
 
             export KS_PASS="$STORE_PASSWORD"
@@ -217,16 +192,77 @@ jobs:
 
             echo "SIGNING_MODE=permanent" >> "$GITHUB_ENV"
 
-          else
-            echo "::error::Permanent signing secrets are missing."
+          elif [ "$COUNT" -ne 0 ]; then
+            echo "::error::Some signing secrets are missing. Add all four or remove the incomplete set."
             exit 1
+
+          else
+            echo "Creating the initial permanent signing key."
+
+            KS_PASS="$(openssl rand -hex 24)"
+            KEY_PASS="$KS_PASS"
+            ALIAS="futureleaders"
+
+            keytool -genkeypair -v \
+              -keystore "$KS" \
+              -storepass "$KS_PASS" \
+              -keypass "$KEY_PASS" \
+              -alias "$ALIAS" \
+              -keyalg RSA \
+              -keysize 3072 \
+              -validity 10000 \
+              -dname "CN=Future Leaders CBT, OU=Emmanuel Tech, O=Emmanuel Tech, C=NG"
+
+            cat > "$CREDENTIALS" <<EOF
+          FUTURE LEADERS CBT SIGNING KEY
+          Keep this file private and safe.
+
+          ANDROID_KEYSTORE_PASSWORD=$KS_PASS
+          ANDROID_KEY_ALIAS=$ALIAS
+          ANDROID_KEY_PASSWORD=$KEY_PASS
+
+          IMPORTANT:
+          Keep the matching future-leaders-release.jks file.
+          Never generate another key for app updates.
+          EOF
+
+            base64 -w 0 "$KS" > signing/keystore-base64.txt
+
+            echo "SIGNING_MODE=initial-key-generated" >> "$GITHUB_ENV"
+            echo "INITIAL_KEY_CREATED=true" >> "$GITHUB_ENV"
           fi
+
+          echo "KS_PATH=$KS" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+          echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
+
+      - name: Sign Android APK
+        run: |
+          set -euo pipefail
+
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+
+          UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+
+          if [ ! -f "$UNSIGNED" ]; then
+            UNSIGNED="android/app/build/outputs/apk/release/app-release.apk"
+          fi
+
+          test -f "$UNSIGNED" || {
+            echo "::error::APK was not generated."
+            find android/app/build/outputs/apk -type f
+            exit 1
+          }
+
+          ALIGNED="release-output/aligned.apk"
+          SIGNED="release-output/future-leaders-cbt-release-signed.apk"
 
           "$TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
 
           "$TOOLS/apksigner" sign \
-            --ks "$KS" \
-            --ks-key-alias "$ALIAS" \
+            --ks "$KS_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:KS_PASS \
             --key-pass env:KEY_PASS \
             --out "$SIGNED" \
@@ -234,9 +270,22 @@ jobs:
 
           "$TOOLS/apksigner" verify --verbose "$SIGNED"
 
+          rm -f "$ALIGNED"
           ls -lh "$SIGNED"
 
-      - name: Upload APK
+      - name: Upload initial signing key
+        if: env.INITIAL_KEY_CREATED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FUTURE-LEADERS-PERMANENT-SIGNING-KEY
+          path: |
+            signing/future-leaders-release.jks
+            signing/keystore-base64.txt
+            signing/KEEP-THIS-SIGNING-INFO.txt
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
           name: future-leaders-cbt-release-signed-apk
